@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LESS READABLE — Controlled Interference</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #000;
+    color: #fff;
+    font-family: 'Courier New', monospace;
+    overflow: hidden;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  #container {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  #video {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+    opacity: 0;
+  }
+
+  #canvas {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+  }
+
+  #start-screen {
+    position: absolute;
+    inset: 0;
+    background: #000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 10;
+    gap: 8px;
+  }
+
+  #start-screen h1 {
+    font-size: clamp(28px, 6vw, 56px);
+    font-weight: bold;
+    letter-spacing: 0.05em;
+    color: #fff;
+  }
+
+  #start-screen .sub {
+    font-size: clamp(10px, 1.8vw, 14px);
+    color: #666;
+    letter-spacing: 0.1em;
+  }
+
+  #start-screen .desc {
+    font-size: clamp(9px, 1.4vw, 12px);
+    color: #444;
+    margin-top: 16px;
+    text-align: center;
+    max-width: 420px;
+    line-height: 1.8;
+  }
+
+  #start-btn {
+    margin-top: 32px;
+    padding: 12px 40px;
+    background: transparent;
+    border: 1px solid #fff;
+    color: #fff;
+    font-family: 'Courier New', monospace;
+    font-size: 13px;
+    letter-spacing: 0.15em;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+
+  #start-btn:hover {
+    background: #fff;
+    color: #000;
+  }
+
+  #key-hint {
+    position: absolute;
+    bottom: 20px;
+    right: 20px;
+    font-size: 10px;
+    color: #333;
+    letter-spacing: 0.1em;
+    z-index: 5;
+  }
+
+  #loading {
+    position: absolute;
+    inset: 0;
+    background: #000;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 9;
+    gap: 12px;
+    font-size: 11px;
+    color: #444;
+    letter-spacing: 0.1em;
+  }
+</style>
+</head>
+<body>
+
+<div id="container">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+
+  <div id="start-screen">
+    <div class="sub">// CONTROLLED INTERFERENCE PROJECT //</div>
+    <h1>LESS READABLE</h1>
+    <div class="sub">A REAL-TIME IDENTITY DISRUPTION TOOL</div>
+    <div class="desc">
+      Apply interference stickers to your face.<br>
+      Watch the system lose its certainty.<br><br>
+      <span style="color:#333">Eye corners. Mouth corners. Nasal bridge.</span>
+    </div>
+    <button id="start-btn" onclick="startExperience()">[ ACTIVATE CAMERA ]</button>
+    <div style="margin-top:24px;font-size:10px;color:#333;letter-spacing:0.1em">
+      Press E — trigger ending sequence
+    </div>
+  </div>
+
+  <div id="loading">
+    <div>INITIALIZING SURVEILLANCE SYSTEM</div>
+    <div style="color:#222" id="load-status">loading model...</div>
+  </div>
+
+  <div id="key-hint">[ E ] END SEQUENCE &nbsp;&nbsp; [ Q ] QUIT</div>
+</div>
+
+<script type="module">
+import { FaceLandmarker, FilesetResolver, DrawingUtils } from
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3";
+
+const video   = document.getElementById('video');
+const canvas  = document.getElementById('canvas');
+const ctx     = canvas.getContext('2d');
+
+const CRITICAL = new Set([33,133,362,263,61,291,1,4,168,197,10,152,
+                           70,63,105,66,107,336,296,334,293,300]);
+
+const ERROR_MSGS = [
+  "TRACKING UNSTABLE",
+  "LANDMARK ERROR",
+  "MULTIPLE EYES DETECTED",
+  "FACE GEOMETRY ANOMALY",
+  "KEYPOINT MISMATCH",
+  "IDENTITY CONFIDENCE LOW",
+  "CONTOUR LOST",
+  "NULL OUTPUT",
+];
+
+let landmarker = null;
+let running    = false;
+let lastTime   = 0;
+
+// State
+let prevCritical  = {};
+let jitterSmooth  = 0;
+let readability   = 100;
+let activeErrors  = [];
+let lastErrorTime = 0;
+let phase         = 'normal'; // normal | interference | collapse | end
+let endStart      = null;
+let scanY         = 0;
+
+window.startExperience = async function() {
+  document.getElementById('start-screen').style.display = 'none';
+  const loading = document.getElementById('loading');
+  loading.style.display = 'flex';
+
+  try {
+    // Camera
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+    video.srcObject = stream;
+    await video.play();
+
+    document.getElementById('load-status').textContent = 'loading face model...';
+
+    const fileset = await FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
+    );
+    landmarker = await FaceLandmarker.createFromOptions(fileset, {
+      baseOptions: {
+        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+        delegate: "GPU"
+      },
+      numFaces: 1,
+      minFaceDetectionConfidence: 0.4,
+      minFacePresenceConfidence: 0.4,
+      minTrackingConfidence: 0.4,
+      runningMode: "VIDEO",
+    });
+
+    loading.style.display = 'none';
+    running = true;
+    requestAnimationFrame(loop);
+  } catch(e) {
+    document.getElementById('load-status').textContent = 'error: ' + e.message;
+  }
+};
+
+// Keyboard
+document.addEventListener('keydown', e => {
+  if (e.key === 'e' || e.key === 'E') {
+    if (phase !== 'end') { phase = 'end'; endStart = performance.now(); }
+  }
+  if (e.key === 'q' || e.key === 'Q') { running = false; }
+});
+
+function resize() {
+  canvas.width  = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ── MAIN LOOP ────────────────────────────────────────────────────
+function loop(now) {
+  if (!running) return;
+  requestAnimationFrame(loop);
+
+  if (!video.videoWidth) return;
+
+  // Detect
+  const result = landmarker.detectForVideo(video, now);
+  const lms = result.faceLandmarks?.[0] || null;
+
+  const W = canvas.width, H = canvas.height;
+
+  // Draw mirrored video
+  ctx.save();
+  ctx.translate(W, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(video, 0, 0, W, H);
+  ctx.restore();
+
+  // Darken
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Jitter calculation
+  if (lms) {
+    const curr = {};
+    CRITICAL.forEach(i => {
+      if (lms[i]) curr[i] = [lms[i].x * W, lms[i].y * H];
+    });
+    if (Object.keys(prevCritical).length) {
+      let total = 0, count = 0;
+      CRITICAL.forEach(i => {
+        if (curr[i] && prevCritical[i]) {
+          total += Math.abs(curr[i][0]-prevCritical[i][0]) + Math.abs(curr[i][1]-prevCritical[i][1]);
+          count++;
+        }
+      });
+      const raw = count ? Math.min(total / count / 5, 1) : 0;
+      jitterSmooth = jitterSmooth * 0.88 + raw * 0.12;
+    }
+    prevCritical = curr;
+  } else {
+    jitterSmooth = Math.min(1, jitterSmooth + 0.04);
+    prevCritical = {};
+  }
+
+  // Readability
+  const target = lms ? Math.max(0, 100 - jitterSmooth * 140) : 0;
+  readability  = readability + (target - readability) * 0.06;
+  readability  = Math.max(0, Math.min(100, readability));
+  const r      = Math.round(readability);
+
+  // Phase
+  if (phase !== 'end') {
+    if (r > 70)      phase = 'normal';
+    else if (r > 30) phase = 'interference';
+    else             phase = 'collapse';
+  }
+
+  // Glitch
+  if (phase === 'interference' || phase === 'collapse') {
+    const intensity = phase === 'collapse' ? jitterSmooth : jitterSmooth * 0.5;
+    applyGlitch(intensity, W, H);
+  }
+
+  // Scanline
+  scanY = (scanY + 1.2) % H;
+  ctx.fillStyle = 'rgba(0,255,0,0.04)';
+  ctx.fillRect(0, scanY, W, 2);
+
+  // Landmarks
+  if (lms) {
+    const boxColor = phase === 'normal' ? '#00ff00' : phase === 'interference' ? '#ffff00' : '#ff0000';
+    const boxAlpha = Math.max(0.05, r / 100);
+
+    // Points
+    lms.forEach((pt, i) => {
+      const x = pt.x * W, y = pt.y * H;
+      const isCrit = CRITICAL.has(i);
+      const jx = jitterSmooth > 0.2 ? (Math.random()-0.5)*jitterSmooth*12 : 0;
+      const jy = jitterSmooth > 0.2 ? (Math.random()-0.5)*jitterSmooth*12 : 0;
+      ctx.beginPath();
+      ctx.arc(x+jx, y+jy, isCrit ? 3 : 1, 0, Math.PI*2);
+      ctx.fillStyle = isCrit
+        ? (phase==='normal' ? '#ff4444' : '#ff0000')
+        : (phase==='normal' ? 'rgba(0,160,0,0.6)' : 'rgba(0,80,0,0.5)');
+      ctx.fill();
+    });
+
+    // Face box
+    const xs = lms.map(p => p.x*W), ys = lms.map(p => p.y*H);
+    const x1 = Math.min(...xs)-20, y1 = Math.min(...ys)-20;
+    const x2 = Math.max(...xs)+20, y2 = Math.max(...ys)+20;
+    ctx.strokeStyle = boxColor;
+    ctx.globalAlpha = boxAlpha;
+    ctx.lineWidth = 1.5;
+    drawBrackets(x1,y1,x2,y2);
+    ctx.globalAlpha = 1;
+
+    if (boxAlpha > 0.3) {
+      const label = phase==='normal' ? 'IDENTITY CONFIRMED'
+                  : phase==='interference' ? 'READING...' : 'IDENTITY LOST';
+      ctx.fillStyle = boxColor;
+      ctx.globalAlpha = boxAlpha;
+      ctx.font = `11px 'Courier New'`;
+      ctx.fillText(label, x1, y1-8);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // Error messages
+  const nowMs = performance.now();
+  if ((phase==='interference'||phase==='collapse') && nowMs - lastErrorTime > 1200+Math.random()*1500) {
+    const msg = ERROR_MSGS[Math.floor(Math.random()*ERROR_MSGS.length)];
+    if (!activeErrors.find(e=>e.msg===msg)) {
+      activeErrors.push({ msg, born: nowMs, x: W*0.2+Math.random()*W*0.4, y: H*0.3+Math.random()*H*0.3 });
+    }
+    lastErrorTime = nowMs;
+  }
+  activeErrors = activeErrors.filter(e => nowMs - e.born < 3000);
+  activeErrors.forEach(e => {
+    const age = (nowMs - e.born) / 3000;
+    const a   = Math.max(0, 1 - age);
+    const flicker = Math.floor(nowMs/100) % 2 === 0;
+    if (flicker || age < 0.15) {
+      ctx.globalAlpha = a * 0.9;
+      ctx.fillStyle   = e.msg.includes('ERROR')||e.msg.includes('LOST') ? '#ff0000' : '#ffff00';
+      ctx.font        = `bold 12px 'Courier New'`;
+      ctx.fillText(`! ${e.msg}`, e.x, e.y);
+      ctx.globalAlpha = 1;
+    }
+  });
+
+  // HUD
+  const sc = phase==='normal' ? '#00ff00' : phase==='interference' ? '#ffff00' : '#ff0000';
+  drawHUD(W, H, r, sc, now);
+
+  // Center text
+  if (phase==='failed' || (phase==='collapse' && Math.floor(now/500)%2===0)) {
+    ctx.font = `bold ${W*0.04}px 'Courier New'`;
+    ctx.fillStyle = '#ff0000';
+    ctx.globalAlpha = 0.9;
+    ctx.textAlign = 'center';
+    ctx.fillText('[ RECOGNITION FAILED ]', W/2, H/2);
+    ctx.textAlign = 'left';
+    ctx.globalAlpha = 1;
+  } else if (phase==='interference') {
+    ctx.font = `bold ${W*0.03}px 'Courier New'`;
+    ctx.fillStyle = '#ffff00';
+    ctx.globalAlpha = 0.7;
+    ctx.textAlign = 'center';
+    ctx.fillText('[ IDENTITY UNCERTAIN ]', W/2, H/2);
+    ctx.textAlign = 'left';
+    ctx.globalAlpha = 1;
+  }
+
+  // End sequence
+  if (phase === 'end') {
+    const elapsed = (performance.now() - endStart) / 1000;
+    const fade = Math.min(1, elapsed / 2);
+    ctx.fillStyle = `rgba(0,0,0,${fade * 0.9})`;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.textAlign = 'center';
+    if (elapsed > 1.5) {
+      const a = Math.min(1, (elapsed-1.5)/1.2);
+      ctx.globalAlpha = a;
+      ctx.font = `bold ${W*0.042}px 'Courier New'`;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('NOT INVISIBLE.', W/2, H/2 - 24);
+    }
+    if (elapsed > 2.8) {
+      const a = Math.min(1, (elapsed-2.8)/1.2);
+      ctx.globalAlpha = a;
+      ctx.font = `${W*0.028}px 'Courier New'`;
+      ctx.fillStyle = '#888888';
+      ctx.fillText('JUST LESS READABLE.', W/2, H/2 + 24);
+    }
+    if (elapsed > 5.0) {
+      const a = Math.min(1, (elapsed-5.0)/1.0);
+      ctx.globalAlpha = a;
+      ctx.font = `12px 'Courier New'`;
+      ctx.fillStyle = '#444444';
+      ctx.fillText(`READABILITY SCORE: ${r}%`, W/2, H/2 + 70);
+    }
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+  }
+}
+
+function drawHUD(W, H, r, sc, now) {
+  ctx.font = `11px 'Courier New'`;
+
+  // Top left
+  ctx.fillStyle = '#00a000';
+  ctx.fillText('THE MACHINE GAZE', 14, 22);
+  ctx.fillText(new Date().toLocaleTimeString(), 14, 38);
+  ctx.fillStyle = sc;
+  ctx.fillText(`LANDMARKS: ${r > 0 ? '478' : '0'}/478`, 14, 54);
+  ctx.fillText(`JITTER: ${Math.round(jitterSmooth*100)}%`, 14, 70);
+
+  // Readability bar — top right
+  const bw = Math.min(200, W*0.18);
+  const bx = W - bw - 14;
+  ctx.fillStyle = '#111';
+  ctx.fillRect(bx, 14, bw, 12);
+  const fill = bw * r / 100;
+  if (fill > 0) {
+    ctx.fillStyle = sc;
+    ctx.fillRect(bx, 14, fill, 12);
+  }
+  ctx.strokeStyle = '#444';
+  ctx.lineWidth = 0.5;
+  ctx.strokeRect(bx, 14, bw, 12);
+  ctx.fillStyle = sc;
+  ctx.font = `10px 'Courier New'`;
+  ctx.textAlign = 'right';
+  ctx.fillText(`READABILITY: ${r}%`, W-14, 44);
+  ctx.fillText(`STATUS: ${phase.toUpperCase()}`, W-14, 58);
+  ctx.textAlign = 'left';
+
+  // Bottom
+  ctx.fillStyle = 'rgba(0,160,0,0.4)';
+  ctx.font = `10px 'Courier New'`;
+  ctx.fillText('CONTROLLED INTERFERENCE  //  THE MACHINE GAZE  //  [ E ] END', 14, H-12);
+}
+
+function drawBrackets(x1,y1,x2,y2) {
+  const s = 20;
+  ctx.beginPath();
+  // top-left
+  ctx.moveTo(x1,y1+s); ctx.lineTo(x1,y1); ctx.lineTo(x1+s,y1);
+  // top-right
+  ctx.moveTo(x2-s,y1); ctx.lineTo(x2,y1); ctx.lineTo(x2,y1+s);
+  // bottom-left
+  ctx.moveTo(x1,y2-s); ctx.lineTo(x1,y2); ctx.lineTo(x1+s,y2);
+  // bottom-right
+  ctx.moveTo(x2-s,y2); ctx.lineTo(x2,y2); ctx.lineTo(x2,y2-s);
+  ctx.stroke();
+}
+
+function applyGlitch(intensity, W, H) {
+  const n = Math.floor(intensity * 6);
+  for (let i = 0; i < n; i++) {
+    const gy = Math.random() * H;
+    const gh = Math.random() * 4 + 1;
+    const shift = (Math.random()-0.5) * intensity * 30;
+    try {
+      const imgData = ctx.getImageData(0, gy, W, gh);
+      ctx.putImageData(imgData, shift, gy);
+    } catch(e) {}
+  }
+}
+</script>
+</body>
+</html>
