@@ -393,6 +393,12 @@ function loop(now) {
     ctx.globalAlpha = 1;
   }
 
+  // Auto-trigger end when readability hits 0
+  if (r === 0 && phase === 'collapse') {
+    phase = 'end';
+    endStart = performance.now();
+  }
+
   // End sequence
   if (phase === 'end') {
     const elapsed = (performance.now() - endStart) / 1000;
